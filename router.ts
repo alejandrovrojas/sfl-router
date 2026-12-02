@@ -38,7 +38,6 @@
 //         return new Response(`${id}: ${slug}`);
 //     });
 
-
 // trie structure: method -> root node -> nested path segments
 type RouteTrie = Partial<Record<RouteMethod, RouteMap>>;
 type RouteMap  = Map<string, RouteNode>;
@@ -126,9 +125,15 @@ export class Router {
 		this.handlers.fallback = handler;
 	}
 
+	search(method: RouteMethod, path: string) : RouterMatch | null {
+		const segments = this.parse_path_segments(path);
+		const root = this.trie[method]?.get('/')!;
+		return this.traverse_tree(root, segments);
+	}
+
 	handler = (request: Request): ReturnType<RouteHandler> => {
 		const url = new URL(request.url);
-		const route = this.lookup(request.method as RouteMethod, url.pathname);
+		const route = this.search(request.method as RouteMethod, url.pathname);
 
 		function request_search() {
 			const params = new URLSearchParams(url.search);
@@ -244,23 +249,22 @@ export class Router {
 		if (index < segments.length) {
 			const segment = segments[index];
 
-			// try exact match first
 			if (current_node.nodes.has(segment)) {
 				const static_node = current_node.nodes.get(segment)!;
-				return this.traverse_tree(static_node, segments, index + 1, params);
+				const static_match = this.traverse_tree(static_node, segments, index + 1, { ...params });
+
+				if (static_match && static_match.handlers) {
+					return static_match;
+				}
 			}
 
-			// try param match, capture segment value
 			if (current_node.nodes.has(':')) {
 				const param_node = current_node.nodes.get(':')!;
-				const params_joined = Object.assign(params, {
-					[param_node.name!]: segment,
-				});
+				const params_joined = { ...params, [param_node.name!]: segment };
 
 				return this.traverse_tree(param_node, segments, index + 1, params_joined);
 			}
 
-			// try wildcard
 			if (current_node.nodes.has('*')) {
 				const wildcard_node = current_node.nodes.get('*')!;
 				return this.traverse_tree(wildcard_node, segments, segments.length, params);
@@ -310,12 +314,6 @@ export class Router {
 		return handlers.reduceRight((next: RouteHandler, current: RouteHandler) => {
 			return (context: RouteContext) => current(context, () => next(context));
 		});
-	}
-
-	private lookup(method: RouteMethod, path: string) : RouterMatch | null {
-		const segments = this.parse_path_segments(path);
-		const root = this.trie[method]?.get('/')!;
-		return this.traverse_tree(root, segments);
 	}
 }
 
