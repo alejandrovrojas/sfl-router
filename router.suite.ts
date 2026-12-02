@@ -59,25 +59,37 @@ export class TestSuite {
 		}
 	}
 
-	run(test_name: string, test_fn: () => void): void {
-		try {
-			test_fn();
-			this.tests.push({ name: test_name, passed: true });
-			this.passed += 1;
-		} catch (error) {
-			this.tests.push({
+	private pending: Promise<void>[] = [];
+
+	run(test_name: string, test_fn: () => void | Promise<void>): void {
+		const index = this.tests.length;
+		this.tests.push({ name: test_name, passed: true });
+		this.total += 1;
+
+		const fail = (error: unknown) => {
+			this.tests[index] = {
 				name: test_name,
 				passed: false,
 				error: error instanceof Error ? error.message : String(error),
-			});
+			};
+		};
 
-			this.failed += 1;
+		try {
+			const result = test_fn();
+
+			if (result instanceof Promise) {
+				this.pending.push(result.catch(fail));
+			}
+		} catch (error) {
+			fail(error);
 		}
-
-		this.total += 1;
 	}
 
-	print_results(): void {
+	async print_results(): Promise<void> {
+		await Promise.all(this.pending);
+		this.passed = this.tests.filter(t => t.passed).length;
+		this.failed = this.tests.length - this.passed;
+
 		this.tests.forEach(test => {
 			const status = test.passed ? '[PASS]' : '[FAIL]';
 

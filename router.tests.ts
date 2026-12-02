@@ -1,4 +1,4 @@
-import { Router } from './router.ts';
+import { Router, type RouteContext, type RouteHandler } from './router.ts';
 import { TestSuite } from './router.suite.ts';
 import { test_handler, echo_handler, http_request } from './router.mock.ts';
 
@@ -160,8 +160,8 @@ tests.run('matching: partial route no handler', () => {
 	router.get('/users/profile/settings', handler);
 
 	const result = router.search('GET', '/users/profile');
-	tests.assert_not_null(result);
-	tests.assert_equal(result?.handlers, undefined);
+
+	tests.assert_null(result);
 });
 
 tests.run('matching: match root path', () => {
@@ -292,8 +292,7 @@ tests.run('matching: incomplete param route', () => {
 	router.get('/users/:id/posts', handler);
 
 	const result = router.search('GET', '/users/123');
-	tests.assert_not_null(result);
-	tests.assert_equal(result?.handlers, undefined);
+	tests.assert_null(result);
 });
 
 tests.run('request: basic get request', async () => {
@@ -661,7 +660,7 @@ tests.run('performance: mixed deep nesting', () => {
 tests.run('performance: rapid route registrations', () => {
 	const router = new Router();
 
-	const handlers: any[] = [];
+	const handlers: RouteHandler[] = [];
 	for (let i = 0; i < 1000; i++) {
 		const handler = test_handler(`rapid-${i}`);
 		handlers.push(handler);
@@ -733,11 +732,11 @@ tests.run('performance: many cookies', async () => {
 tests.run('middleware: basic middleware chain', async () => {
 	const router = new Router();
 
-	const middleware = async (context: any, next?: () => Promise<Response>) => {
-		return next ? await next() : new Response('middleware');
+	const middleware = async (context: RouteContext, next?: RouteHandler) => {
+		return next ? await next(context) : new Response('middleware');
 	};
 
-	const handler = async (context: any) => {
+	const handler = async (context: RouteContext) => {
 		return new Response('handler');
 	};
 
@@ -753,11 +752,11 @@ tests.run('middleware: basic middleware chain', async () => {
 tests.run('middleware: middleware can return early', async () => {
 	const router = new Router();
 
-	const middleware = async (context: any, next?: () => Promise<Response>) => {
+	const middleware = async (context: RouteContext, next?: RouteHandler) => {
 		return new Response('middleware');
 	};
 
-	const handler = async (context: any) => {
+	const handler = async (context: RouteContext) => {
 		return new Response('handler');
 	};
 
@@ -770,4 +769,44 @@ tests.run('middleware: middleware can return early', async () => {
 	tests.assert_equal(text, 'middleware');
 });
 
-tests.print_results()
+tests.run('matching: static and dynamic siblings regardless of definition order', async () => {
+	const routes: [string, string][] = [
+		['/:slug/nested', 'dynamic_nested'],
+		['/:slug', 'dynamic'],
+		['/test/nested', 'static_nested'],
+		['/test', 'static'],
+	];
+
+	const expectations: [string, string][] = [
+		['/test', 'static'],
+		['/test/nested', 'static_nested'],
+		['/other', 'dynamic'],
+		['/other/nested', 'dynamic_nested'],
+	];
+
+	for (const order of [routes, [...routes].reverse()]) {
+		const router = new Router();
+
+		for (const [path, name] of order) {
+			router.get(path, async (ctx: RouteContext) => new Response(`${name}:${ctx.params.slug ?? ''}`));
+		}
+
+		for (const [url, name] of expectations) {
+			const response = await router.handler(http_request('GET', `http://localhost${url}`));
+			const slug = name.startsWith('dynamic') ? 'other' : '';
+			tests.assert_equal(await response.text(), `${name}:${slug}`);
+		}
+	}
+});
+
+tests.run('matching: static prefix falls back to param sibling', async () => {
+	const router = new Router();
+
+	router.get('/test/nested', test_handler('static_nested'));
+	router.get('/:slug/other', test_handler('dynamic_other'));
+
+	const response = await router.handler(http_request('GET', 'http://localhost/test/other'));
+	tests.assert_equal(await response.text(), 'dynamic_other');
+});
+
+await tests.print_results()

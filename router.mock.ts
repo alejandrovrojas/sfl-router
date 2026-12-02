@@ -1,3 +1,5 @@
+import type { RouteContext } from './router.ts';
+
 export function http_request(method: string, url: string, options: { headers?: Record<string, string>; body?: string; } = {}): Request {
 	const headers = new Headers(options.headers || {});
 
@@ -15,7 +17,7 @@ export function test_handler(response_text: string) {
 }
 
 export function echo_handler() {
-	return async (context: any) => {
+	return async (context: RouteContext) => {
 		return new Response(
 			JSON.stringify({
 				params: context.params,
