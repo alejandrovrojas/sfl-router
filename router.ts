@@ -127,8 +127,15 @@ export class Router {
 
 	search(method: RouteMethod, path: string) : RouterMatch | null {
 		const segments = this.parse_path_segments(path);
-		const root = this.trie[method]?.get('/')!;
-		return this.traverse_tree(root, segments);
+		const root = this.trie[method]?.get('/');
+		const match = root ? this.traverse_tree(root, segments) : null;
+
+		// HEAD falls back to the GET route when no HEAD route matches
+		if (!match && method === 'HEAD') {
+			return this.search('GET', path);
+		}
+
+		return match;
 	}
 
 	handler = (request: Request): ReturnType<RouteHandler> => {
@@ -154,8 +161,14 @@ export class Router {
 				const result: Record<string, string> = {};
 
 				for (const pair of cookie_list) {
-					const [key, value] = pair.trim().split('=');
-					result[key] = value;
+					const entry = pair.trim();
+					const separator = entry.indexOf('=');
+
+					if (separator === -1) {
+						continue;
+					}
+
+					result[entry.slice(0, separator)] = entry.slice(separator + 1);
 				}
 
 				return result;
@@ -225,7 +238,7 @@ export class Router {
 				current_node = current_node.nodes.get(':') as RouteNode;
 
 				if (segment_value !== current_node.name) {
-					console.warn(`sfl-router: param ":${segment_value}" overrides ":${current_node.name}" in ${path}`);
+					throw new Error(`sfl-router: param ":${segment_value}" conflicts with ":${current_node.name}" at the same position in ${path}`);
 				}
 			} else if (segment_type === 'wildcard') {
 				if (!current_node.nodes.has('*')) {
@@ -246,38 +259,61 @@ export class Router {
 	}
 
 	private traverse_tree(current_node: RouteNode, segments: string[], index: number = 0, params: RouteParams = {}): RouterMatch | null {
-		if (index < segments.length) {
-			const segment = segments[index];
-
-			if (current_node.nodes.has(segment)) {
-				const static_node = current_node.nodes.get(segment)!;
-				const static_match = this.traverse_tree(static_node, segments, index + 1, { ...params });
-
-				if (static_match && static_match.handlers) {
-					return static_match;
-				}
+		if (index >= segments.length) {
+			if (!current_node.handlers) {
+				return null;
 			}
 
-			if (current_node.nodes.has(':')) {
-				const param_node = current_node.nodes.get(':')!;
-				const params_joined = { ...params, [param_node.name!]: segment };
-
-				return this.traverse_tree(param_node, segments, index + 1, params_joined);
-			}
-
-			if (current_node.nodes.has('*')) {
-				const wildcard_node = current_node.nodes.get('*')!;
-				return this.traverse_tree(wildcard_node, segments, segments.length, params);
-			}
-
-			return null;
+			return {
+				segment: segments[index - 1] || '/',
+				handlers: current_node.handlers,
+				params: params,
+			};
 		}
 
-		return {
-			segment: segments[index - 1] || '/',
-			handlers: current_node.handlers,
-			params: params,
-		};
+		const segment = segments[index];
+		const static_node = current_node.nodes.get(segment);
+
+		if (static_node) {
+			const match = this.traverse_tree(static_node, segments, index + 1, params);
+
+			if (match) {
+				return match;
+			}
+		}
+
+		const param_node = current_node.nodes.get(':');
+
+		if (param_node) {
+			const match = this.traverse_tree(param_node, segments, index + 1, {
+				...params,
+				[param_node.name]: this.decode_segment(segment),
+			});
+
+			if (match) {
+				return match;
+			}
+		}
+
+		const wildcard_node = current_node.nodes.get('*');
+
+		if (wildcard_node && wildcard_node.handlers) {
+			return {
+				segment: segment,
+				handlers: wildcard_node.handlers,
+				params: params,
+			};
+		}
+
+		return null;
+	}
+
+	private decode_segment(segment: string): string {
+		try {
+			return decodeURIComponent(segment);
+		} catch {
+			return segment;
+		}
 	}
 
 	private parse_path_segments(path: string): string[] {

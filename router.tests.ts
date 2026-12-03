@@ -241,7 +241,7 @@ tests.run('matching: param precedence over wildcard', () => {
 	tests.assert_object_equal(result?.params || {}, { version: 'v1' });
 });
 
-tests.run('matching: precedence multi segment param limitation', () => {
+tests.run('matching: wildcard fallback after param dead end', () => {
 	const router = new Router();
 	const static_handler = test_handler('static');
 	const param_handler = test_handler('param');
@@ -258,7 +258,7 @@ tests.run('matching: precedence multi segment param limitation', () => {
 	tests.assert_equal(result?.handlers?.[0], param_handler);
 
 	result = router.search('GET', '/api/some/deep/path');
-	tests.assert_null(result);
+	tests.assert_equal(result?.handlers?.[0], wildcard_handler);
 });
 
 tests.run('matching: no match returns null', () => {
@@ -549,16 +549,29 @@ tests.run('edge: root vs empty segments', () => {
 	tests.assert_equal(result?.handlers?.[0], empty_handler);
 });
 
-tests.run('edge: param router override', () => {
+tests.run('edge: conflicting param names at same position throw', () => {
 	const router = new Router();
-	const first_handler = test_handler('first');
-	const other_handler = test_handler('other');
 
-	router.get('/users/:first/profile', first_handler);
-	router.get('/users/:other/profile', other_handler);
+	router.get('/users/:first/profile', test_handler('first'));
 
-	const result = router.search('GET', '/users/test/profile');
-	tests.assert_equal(result?.handlers?.[0], other_handler);
+	let error: unknown;
+
+	try {
+		router.get('/users/:other/profile', test_handler('other'));
+	} catch (e) {
+		error = e;
+	}
+
+	tests.assert(error instanceof Error);
+});
+
+tests.run('edge: same param name at same position is allowed', () => {
+	const router = new Router();
+
+	router.get('/users/:id', test_handler('user'));
+	router.get('/users/:id/posts', test_handler('posts'));
+
+	tests.assert_object_equal(router.search('GET', '/users/1/posts')?.params || {}, { id: '1' });
 });
 
 tests.run('edge: param with empty value', () => {
@@ -577,7 +590,7 @@ tests.run('edge: special chars in params', () => {
 
 	router.get('/search/:query', handler);
 
-	const special_chars = ['hello%20world', 'user@domain.com', 'data+more', 'key=value&other=data'];
+	const special_chars = ['user@domain.com', 'data+more', 'key=value&other=data'];
 
 	special_chars.forEach(test_value => {
 		const result = router.search('GET', `/search/${test_value}`);
@@ -807,6 +820,74 @@ tests.run('matching: static prefix falls back to param sibling', async () => {
 
 	const response = await router.handler(http_request('GET', 'http://localhost/test/other'));
 	tests.assert_equal(await response.text(), 'dynamic_other');
+});
+
+tests.run('matching: wildcard fallback when param branch dead-ends', () => {
+	const router = new Router();
+	const wildcard_handler = test_handler('wildcard');
+
+	router.get('/files/*', wildcard_handler);
+	router.get('/files/:id/edit', test_handler('edit'));
+
+	tests.assert_equal(router.search('GET', '/files/a/b')?.handlers?.[0], wildcard_handler);
+	tests.assert_object_equal(router.search('GET', '/files/a/edit')?.params || {}, { id: 'a' });
+});
+
+tests.run('matching: params are url decoded', () => {
+	const router = new Router();
+
+	router.get('/search/:query', test_handler('search'));
+
+	tests.assert_object_equal(router.search('GET', '/search/hello%20world')?.params || {}, { query: 'hello world' });
+	tests.assert_object_equal(router.search('GET', '/search/100%')?.params || {}, { query: '100%' });
+});
+
+tests.run('matching: method without registered routes', async () => {
+	const router = new Router();
+
+	router.get('/test', test_handler('test'));
+
+	tests.assert_null(router.search('POST', '/test'));
+	tests.assert_null(router.search('POST', '/'));
+
+	const response = await router.handler(http_request('POST', 'http://localhost/test'));
+	tests.assert_equal(response.status, 404);
+});
+
+tests.run('request: cookie values containing equals sign', async () => {
+	const router = new Router();
+
+	router.get('/profile', echo_handler());
+
+	const response = await router.handler(http_request('GET', 'http://localhost/profile', {
+		headers: { cookie: 'token=abc==; theme=dark' },
+	}));
+
+	const data = JSON.parse(await response.text());
+	tests.assert_object_equal(data.cookies, { token: 'abc==', theme: 'dark' });
+});
+
+tests.run('matching: trailing slash is equivalent', () => {
+	const router = new Router();
+	const handler = test_handler('users');
+
+	router.get('/users', handler);
+
+	tests.assert_equal(router.search('GET', '/users/')?.handlers?.[0], handler);
+});
+
+tests.run('matching: head falls back to get', () => {
+	const router = new Router();
+	const get_handler = test_handler('get');
+	const head_handler = test_handler('head');
+
+	router.get('/users', get_handler);
+	router.get('/posts', get_handler);
+	router.head('/posts', head_handler);
+
+	tests.assert_equal(router.search('HEAD', '/users')?.handlers?.[0], get_handler);
+	tests.assert_equal(router.search('HEAD', '/posts')?.handlers?.[0], head_handler);
+	tests.assert_null(router.search('HEAD', '/missing'));
 });
 
 await tests.print_results()
